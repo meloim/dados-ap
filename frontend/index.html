@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Performance Comercial — Diário</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav class="tabs">
+    <a href="index.html" class="active">Diário</a>
+    <a href="mensal.html">Mensal</a>
+    <a href="anual.html">Anual</a>
+  </nav>
+  <h1>Performance Comercial — Visão Diária</h1>
+  <p class="subtitle">Data de referência: <span id="data-ref">—</span> · <span id="status">atualizando…</span></p>
+
+  <div class="grid" id="cards-total"></div>
+
+  <section>
+    <h2>Faturamento por categoria — total geral</h2>
+    <div class="chart-wrap"><canvas id="chart-categoria"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Por equipe</h2>
+    <table id="tabela-equipes">
+      <thead>
+        <tr>
+          <th>Supervisor</th>
+          <th>Carteira</th>
+          <th>Cobertura</th>
+          <th>% Cobertura</th>
+          <th>Meta faturamento</th>
+          <th>Realizado</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
+  <script>
+    const API_URL = "http://127.0.0.1:5000/api/diario";
+    const REFRESH_MS = 10000;
+    const CATEGORICAL = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
+
+    let chartCategoria = null;
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function fmtMoeda(v) {
+      return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+    }
+
+    function fmtPct(v) {
+      return (v * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + "%";
+    }
+
+    function renderCards(total) {
+      const diff = total.realizado_faturamento_dia - total.meta_faturamento_dia;
+      const diffClass = diff >= 0 ? "good" : "critical";
+      const diffSign = diff >= 0 ? "+" : "";
+      document.getElementById("cards-total").innerHTML = `
+        <div class="card">
+          <div class="label">Carteira do dia</div>
+          <div class="value">${total.carteira_dia}</div>
+        </div>
+        <div class="card">
+          <div class="label">Cobertura do dia</div>
+          <div class="value">${total.cobertura_dia}</div>
+          <div class="delta">${fmtPct(total.cobertura_pct)} da carteira</div>
+        </div>
+        <div class="card">
+          <div class="label">Meta de faturamento</div>
+          <div class="value">${fmtMoeda(total.meta_faturamento_dia)}</div>
+        </div>
+        <div class="card">
+          <div class="label">Realizado</div>
+          <div class="value">${fmtMoeda(total.realizado_faturamento_dia)}</div>
+          <div class="delta ${diffClass}">${diffSign}${fmtMoeda(diff)} vs meta</div>
+        </div>
+      `;
+    }
+
+    function renderTabela(equipes) {
+      const tbody = document.querySelector("#tabela-equipes tbody");
+      tbody.innerHTML = equipes.map(e => `
+        <tr>
+          <td>${e.supervisor}</td>
+          <td>${e.carteira_dia}</td>
+          <td>${e.cobertura_dia}</td>
+          <td>${fmtPct(e.cobertura_pct)}</td>
+          <td>${fmtMoeda(e.meta_faturamento_dia)}</td>
+          <td>${fmtMoeda(e.realizado_faturamento_dia)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function renderChartCategoria(faturamentoPorCategoria) {
+      const labels = Object.keys(faturamentoPorCategoria);
+      const valores = Object.values(faturamentoPorCategoria);
+      const cores = labels.map((_, i) => cssVar(CATEGORICAL[i % CATEGORICAL.length]));
+
+      if (chartCategoria) {
+        chartCategoria.data.labels = labels;
+        chartCategoria.data.datasets[0].data = valores;
+        chartCategoria.data.datasets[0].backgroundColor = cores;
+        chartCategoria.update();
+        return;
+      }
+
+      const ctx = document.getElementById("chart-categoria").getContext("2d");
+      chartCategoria = new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels,
+          datasets: [{
+            label: "Faturamento",
+            data: valores,
+            backgroundColor: cores,
+            borderRadius: 4,
+            barThickness: 28,
+          }],
+        },
+        options: {
+          indexAxis: "y",
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: { label: (ctx) => fmtMoeda(ctx.parsed.x) },
+            },
+          },
+          scales: {
+            x: {
+              grid: { color: cssVar("--gridline") },
+              ticks: { color: cssVar("--text-muted"), callback: (v) => fmtMoeda(v) },
+            },
+            y: {
+              grid: { display: false },
+              ticks: { color: cssVar("--text-primary") },
+            },
+          },
+        },
+      });
+    }
+
+    async function atualizar() {
+      try {
+        document.getElementById("status").textContent = "atualizando…";
+        const resp = await fetch(API_URL);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const dados = await resp.json();
+
+        document.getElementById("data-ref").textContent = dados.data;
+        renderCards(dados.total_geral);
+        renderTabela(dados.equipes);
+        renderChartCategoria(dados.total_geral.faturamento_por_categoria);
+
+        document.getElementById("status").textContent =
+          "atualizado às " + new Date().toLocaleTimeString("pt-BR");
+      } catch (err) {
+        document.getElementById("status").textContent = "erro ao atualizar: " + err.message;
+      }
+    }
+
+    atualizar();
+    setInterval(atualizar, REFRESH_MS);
+  </script>
+</body>
+</html>

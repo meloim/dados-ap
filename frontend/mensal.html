@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Performance Comercial — Mensal</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav class="tabs">
+    <a href="index.html">Diário</a>
+    <a href="mensal.html" class="active">Mensal</a>
+    <a href="anual.html">Anual</a>
+  </nav>
+  <h1>Performance Comercial — Visão Mensal</h1>
+  <p class="subtitle">Mês de referência: <span id="mes-ref">—</span> · <span id="status">atualizando…</span></p>
+
+  <div class="duas-colunas">
+    <div>
+      <section>
+        <h2>Cobertura — evolução diária</h2>
+        <div class="chart-wrap"><canvas id="chart-cobertura"></canvas></div>
+      </section>
+      <section>
+        <h2>Faturamento — evolução diária</h2>
+        <div class="chart-wrap"><canvas id="chart-faturamento"></canvas></div>
+      </section>
+      <section>
+        <h2>Venda por classe — evolução diária</h2>
+        <div class="chart-wrap"><canvas id="chart-classe"></canvas></div>
+      </section>
+    </div>
+
+    <div>
+      <section>
+        <h2>Meta &times; Realizado — total geral</h2>
+        <div class="grid" id="cards-total" style="grid-template-columns: 1fr;"></div>
+      </section>
+      <section>
+        <h2>Por supervisor</h2>
+        <table id="tabela-supervisores">
+          <thead>
+            <tr><th>Supervisor</th><th>Meta</th><th>Realizado</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const API_URL = "http://127.0.0.1:5000/api/mensal";
+    const REFRESH_MS = 10000;
+    const CATEGORICAL = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
+
+    let chartCobertura = null;
+    let chartFaturamento = null;
+    let chartClasse = null;
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function fmtMoeda(v) {
+      return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+    }
+
+    function barChartBase(canvasId, labels, datasets, yTickFmt) {
+      const ctx = document.getElementById(canvasId).getContext("2d");
+      return new Chart(ctx, {
+        type: "bar",
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: datasets.length > 1, labels: { color: cssVar("--text-secondary") } },
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: cssVar("--text-muted") } },
+            y: {
+              stacked: datasets.length > 1,
+              grid: { color: cssVar("--gridline") },
+              ticks: { color: cssVar("--text-muted"), callback: yTickFmt },
+            },
+          },
+        },
+      });
+    }
+
+    function renderCobertura(dias, valores) {
+      if (chartCobertura) {
+        chartCobertura.data.labels = dias;
+        chartCobertura.data.datasets[0].data = valores;
+        chartCobertura.update();
+        return;
+      }
+      chartCobertura = barChartBase("chart-cobertura", dias, [{
+        label: "Cobertura",
+        data: valores,
+        backgroundColor: cssVar("--s1"),
+        borderRadius: 3,
+      }]);
+    }
+
+    function renderFaturamento(dias, valores) {
+      if (chartFaturamento) {
+        chartFaturamento.data.labels = dias;
+        chartFaturamento.data.datasets[0].data = valores;
+        chartFaturamento.update();
+        return;
+      }
+      chartFaturamento = barChartBase("chart-faturamento", dias, [{
+        label: "Faturamento",
+        data: valores,
+        backgroundColor: cssVar("--s2"),
+        borderRadius: 3,
+      }], fmtMoeda);
+    }
+
+    function renderClasse(dias, porClasse) {
+      const categorias = Object.keys(porClasse);
+      const datasets = categorias.map((cat, i) => ({
+        label: cat,
+        data: porClasse[cat],
+        backgroundColor: cssVar(CATEGORICAL[i % CATEGORICAL.length]),
+      }));
+      if (chartClasse) {
+        chartClasse.data.labels = dias;
+        chartClasse.data.datasets = datasets;
+        chartClasse.update();
+        return;
+      }
+      chartClasse = barChartBase("chart-classe", dias, datasets, fmtMoeda);
+    }
+
+    function renderCardsTotal(total) {
+      const diff = total.realizado_mensal - total.meta_mensal;
+      const diffClass = diff >= 0 ? "good" : "critical";
+      const diffSign = diff >= 0 ? "+" : "";
+      document.getElementById("cards-total").innerHTML = `
+        <div class="card">
+          <div class="label">Meta mensal</div>
+          <div class="value">${fmtMoeda(total.meta_mensal)}</div>
+        </div>
+        <div class="card">
+          <div class="label">Realizado</div>
+          <div class="value">${fmtMoeda(total.realizado_mensal)}</div>
+          <div class="delta ${diffClass}">${diffSign}${fmtMoeda(diff)} vs meta</div>
+        </div>
+      `;
+    }
+
+    function renderTabelaSupervisores(porSupervisor) {
+      const tbody = document.querySelector("#tabela-supervisores tbody");
+      tbody.innerHTML = porSupervisor.map(s => `
+        <tr>
+          <td>${s.supervisor}</td>
+          <td>${fmtMoeda(s.meta_mensal)}</td>
+          <td>${fmtMoeda(s.realizado_mensal)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function atualizar() {
+      try {
+        document.getElementById("status").textContent = "atualizando…";
+        const resp = await fetch(API_URL);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const dados = await resp.json();
+
+        document.getElementById("mes-ref").textContent = `${dados.mes}/${dados.ano}`;
+        renderCobertura(dados.dias, dados.evolucao.cobertura);
+        renderFaturamento(dados.dias, dados.evolucao.faturamento);
+        renderClasse(dados.dias, dados.evolucao.venda_por_classe);
+        renderCardsTotal(dados.total_geral);
+        renderTabelaSupervisores(dados.por_supervisor);
+
+        document.getElementById("status").textContent =
+          "atualizado às " + new Date().toLocaleTimeString("pt-BR");
+      } catch (err) {
+        document.getElementById("status").textContent = "erro ao atualizar: " + err.message;
+      }
+    }
+
+    atualizar();
+    setInterval(atualizar, REFRESH_MS);
+  </script>
+</body>
+</html>

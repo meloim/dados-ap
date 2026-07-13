@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Performance Comercial — Anual</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <nav class="tabs">
+    <a href="index.html">Diário</a>
+    <a href="mensal.html">Mensal</a>
+    <a href="anual.html" class="active">Anual</a>
+  </nav>
+  <h1>Performance Comercial — Visão Anual</h1>
+  <p class="subtitle">Ano de referência: <span id="ano-ref">—</span> · <span id="status">atualizando…</span></p>
+
+  <div class="grid" id="cards-total"></div>
+
+  <section>
+    <h2>Faturamento mês a mês — realizado, meta e ano anterior</h2>
+    <div class="chart-wrap tall"><canvas id="chart-faturamento"></canvas></div>
+    <p id="aviso-ano-anterior" class="subtitle" style="margin: 10px 0 0; display: none;">
+      Sem dado de faturamento do ano anterior disponível para comparação.
+    </p>
+  </section>
+
+  <section>
+    <h2>Venda por classe de produto — mês a mês (empilhado)</h2>
+    <div class="chart-wrap tall"><canvas id="chart-categoria"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Venda por faixa de cliente — mês a mês (empilhado)</h2>
+    <div class="chart-wrap tall"><canvas id="chart-faixa"></canvas></div>
+  </section>
+
+  <script>
+    const API_URL = "http://127.0.0.1:5000/api/anual";
+    const REFRESH_MS = 10000;
+    const CATEGORICAL = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
+    const FAIXA_CORES = { "FAIXA 1": "--s1", "FAIXA 2": "--s2", "FAIXA 3": "--s3", "FAIXA 4": "--s6", "SEM FAIXA": "--baseline" };
+
+    let chartFaturamento = null;
+    let chartCategoria = null;
+    let chartFaixa = null;
+
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function fmtMoeda(v) {
+      return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
+    }
+
+    function somaTotal(arr) {
+      return arr.reduce((a, b) => a + b, 0);
+    }
+
+    function renderCards(dados) {
+      const totalAtual = somaTotal(dados.faturamento_mensal.atual);
+      const totalMeta = somaTotal(dados.faturamento_mensal.meta);
+      const diff = totalAtual - totalMeta;
+      const diffClass = diff >= 0 ? "good" : "critical";
+      const diffSign = diff >= 0 ? "+" : "";
+
+      let cardAnoAnterior = "";
+      if (dados.faturamento_mensal.ano_anterior) {
+        const totalAnterior = somaTotal(dados.faturamento_mensal.ano_anterior);
+        const variacao = totalAnterior > 0 ? ((totalAtual - totalAnterior) / totalAnterior) : 0;
+        const varClass = variacao >= 0 ? "good" : "critical";
+        cardAnoAnterior = `
+          <div class="card">
+            <div class="label">Faturamento ano anterior</div>
+            <div class="value">${fmtMoeda(totalAnterior)}</div>
+          </div>
+          <div class="card">
+            <div class="label">% Variação YoY</div>
+            <div class="value ${varClass}">${(variacao * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1 })}%</div>
+          </div>
+        `;
+      }
+
+      document.getElementById("cards-total").innerHTML = `
+        <div class="card">
+          <div class="label">Faturamento no ano</div>
+          <div class="value">${fmtMoeda(totalAtual)}</div>
+        </div>
+        <div class="card">
+          <div class="label">Meta no ano</div>
+          <div class="value">${fmtMoeda(totalMeta)}</div>
+          <div class="delta ${diffClass}">${diffSign}${fmtMoeda(diff)} vs meta</div>
+        </div>
+        ${cardAnoAnterior}
+      `;
+    }
+
+    function renderFaturamento(meses, faturamentoMensal) {
+      const datasets = [
+        {
+          label: "Realizado",
+          data: faturamentoMensal.atual,
+          backgroundColor: cssVar("--s1"),
+          borderRadius: 3,
+        },
+        {
+          label: "Meta",
+          data: faturamentoMensal.meta,
+          backgroundColor: cssVar("--baseline"),
+          borderRadius: 3,
+        },
+      ];
+      if (faturamentoMensal.ano_anterior) {
+        datasets.push({
+          label: "Ano anterior",
+          data: faturamentoMensal.ano_anterior,
+          backgroundColor: cssVar("--s6"),
+          borderRadius: 3,
+        });
+        document.getElementById("aviso-ano-anterior").style.display = "none";
+      } else {
+        document.getElementById("aviso-ano-anterior").style.display = "block";
+      }
+
+      if (chartFaturamento) {
+        chartFaturamento.data.labels = meses;
+        chartFaturamento.data.datasets = datasets;
+        chartFaturamento.update();
+        return;
+      }
+
+      const ctx = document.getElementById("chart-faturamento").getContext("2d");
+      chartFaturamento = new Chart(ctx, {
+        type: "bar",
+        data: { labels: meses, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: cssVar("--text-secondary") } } },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: cssVar("--text-muted") } },
+            y: { grid: { color: cssVar("--gridline") }, ticks: { color: cssVar("--text-muted"), callback: fmtMoeda } },
+          },
+        },
+      });
+    }
+
+    function renderStackedChart(canvasEl, chartRefSetter, chartRefGetter, meses, porGrupo, coresPorLabel) {
+      const labels = Object.keys(porGrupo);
+      const datasets = labels.map((label, i) => ({
+        label,
+        data: porGrupo[label],
+        backgroundColor: coresPorLabel ? cssVar(coresPorLabel[label] || CATEGORICAL[i % CATEGORICAL.length]) : cssVar(CATEGORICAL[i % CATEGORICAL.length]),
+      }));
+
+      const existing = chartRefGetter();
+      if (existing) {
+        existing.data.labels = meses;
+        existing.data.datasets = datasets;
+        existing.update();
+        return existing;
+      }
+
+      const ctx = canvasEl.getContext("2d");
+      const chart = new Chart(ctx, {
+        type: "bar",
+        data: { labels: meses, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: cssVar("--text-secondary") } } },
+          scales: {
+            x: { stacked: true, grid: { display: false }, ticks: { color: cssVar("--text-muted") } },
+            y: { stacked: true, grid: { color: cssVar("--gridline") }, ticks: { color: cssVar("--text-muted"), callback: fmtMoeda } },
+          },
+        },
+      });
+      chartRefSetter(chart);
+      return chart;
+    }
+
+    async function atualizar() {
+      try {
+        document.getElementById("status").textContent = "atualizando…";
+        const resp = await fetch(API_URL);
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const dados = await resp.json();
+
+        document.getElementById("ano-ref").textContent = dados.ano;
+        renderCards(dados);
+        renderFaturamento(dados.meses, dados.faturamento_mensal);
+        chartCategoria = renderStackedChart(
+          document.getElementById("chart-categoria"),
+          (c) => chartCategoria = c, () => chartCategoria,
+          dados.meses, dados.venda_por_categoria_mensal
+        );
+        chartFaixa = renderStackedChart(
+          document.getElementById("chart-faixa"),
+          (c) => chartFaixa = c, () => chartFaixa,
+          dados.meses, dados.venda_por_faixa_mensal, FAIXA_CORES
+        );
+
+        document.getElementById("status").textContent =
+          "atualizado às " + new Date().toLocaleTimeString("pt-BR");
+      } catch (err) {
+        document.getElementById("status").textContent = "erro ao atualizar: " + err.message;
+      }
+    }
+
+    atualizar();
+    setInterval(atualizar, REFRESH_MS);
+  </script>
+</body>
+</html>
